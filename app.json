@@ -1,0 +1,32 @@
+{
+  "name": "Sarkar Verify MiniApp",
+  "description": "Telegram Mini App initData verification bot",
+  "repository": "https://github.com/sksahnawaj11-art/sarkar-verify-miniapp",
+  "env": {
+    "BOT_TOKEN": {
+      "description": "Bot token from @BotFather",
+      "required": true
+    },
+    "WEBAPP_URL": {
+      "description": "Mini App HTTPS URL (Heroku domain ya GitHub Pages link)",
+      "required": false
+    },
+    "MONGO_URI": {
+      "description": "MongoDB Atlas URI",
+      "required": false
+    },
+    "OWNER_ID": {
+      "description": "Numeric Telegram user ID (/stats ke liye)",
+      "required": false
+    },
+    "FRONTEND_ORIGIN": {
+      "description": "GitHub Pages origin (CORS middleware ke saath, e.g. https://sksahnawaj11-art.github.io)",
+      "required": false
+    }
+  },
+  "formation": {
+    "web": {
+      "quantity": 1
+    }
+  }
+}
