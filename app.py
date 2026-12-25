@@ -215,10 +215,7 @@ async def cors_middleware(request, handler):
 
 
 async def handle_index(request):
-    index_path = BASE_DIR / "index.html"
-    if index_path.exists():
-        return web.FileResponse(index_path)
-    return web.json_response({"ok": True, "service": "sarkar-verify-miniapp"})
+    return web.FileResponse(BASE_DIR / "index.html")
 
 
 async def handle_health(request):
