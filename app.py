@@ -1,27 +1,89 @@
 import asyncio
+import hashlib
+import hmac
 import html
+import json
 import os
 import time
 from pathlib import Path
+from typing import Optional
+from urllib.parse import parse_qsl, urlsplit
 
 import aiohttp
 from aiohttp import web
 from pymongo import MongoClient
 
-from verify import verify_init_data
-
 BASE_DIR = Path(__file__).resolve().parent
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
+WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
 MONGO_URI = os.getenv("MONGO_URI", "").strip()
 OWNER_RAW = os.getenv("OWNER_ID", "").strip()
 OWNER_ID = int(OWNER_RAW) if OWNER_RAW.isdigit() else 0
 PORT = int(os.getenv("PORT", "8080"))
 
-if not BOT_TOKEN or not WEBAPP_URL:
-    raise RuntimeError("Set BOT_TOKEN and WEBAPP_URL in environment variables.")
+RAW_ORIGIN = os.getenv("FRONTEND_ORIGIN", "https://sksahnawaj11-art.github.io").strip()
+_parsed_origin = urlsplit(RAW_ORIGIN)
+if _parsed_origin.scheme and _parsed_origin.netloc:
+    ALLOWED_ORIGIN = f"{_parsed_origin.scheme}://{_parsed_origin.netloc}"
+else:
+    ALLOWED_ORIGIN = "https://sksahnawaj11-art.github.io"
+
+if not BOT_TOKEN:
+    raise RuntimeError("Set BOT_TOKEN in Heroku Config Vars.")
 
 API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
+
+
+def verify_init_data(init_data: str, bot_token: str, max_age: int = 3600) -> Optional[dict]:
+    if not init_data or not bot_token:
+        return None
+
+    parsed = dict(parse_qsl(init_data, keep_blank_values=True))
+    received_hash = parsed.pop("hash", None)
+    if not received_hash:
+        return None
+
+    data_check_string = "\n".join(
+        f"{k}={v}" for k, v in sorted(parsed.items(), key=lambda x: x[0])
+    )
+
+    secret_key = hmac.new(
+        b"WebAppData",
+        bot_token.encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
+
+    calculated_hash = hmac.new(
+        secret_key,
+        data_check_string.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    if not hmac.compare_digest(calculated_hash, received_hash):
+        return None
+
+    try:
+        auth_date = int(parsed.get("auth_date", "0"))
+    except ValueError:
+        return None
+
+    now = int(time.time())
+    if now - auth_date > max_age or auth_date > now + 60:
+        return None
+
+    user_raw = parsed.get("user")
+    if not user_raw:
+        return None
+
+    try:
+        user = json.loads(user_raw)
+    except json.JSONDecodeError:
+        return None
+
+    if "id" not in user:
+        return None
+
+    return user
 
 
 def save_user_sync(col, mem_set, user):
@@ -76,6 +138,13 @@ async def handle_update(app, update):
     cmd = text.split()[0].split("@")[0].lower()
     if cmd == "/start":
         name = html.escape(from_user.get("first_name") or "User")
+        if not WEBAPP_URL.startswith("https://"):
+            await send_message(
+                app["http"],
+                chat_id,
+                f"Hello <b>{name}</b>\n\nBot abhi configure ho raha hai (WEBAPP_URL missing hai).",
+            )
+            return
         markup = {
             "inline_keyboard": [
                 [{"text": "I'M NOT A ROBOT", "web_app": {"url": WEBAPP_URL}}]
@@ -91,7 +160,9 @@ async def handle_update(app, update):
         total = await asyncio.to_thread(
             count_users_sync, app["col"], app["verified_mem"]
         )
-        await send_message(app["http"], chat_id, f"Total verified users: <b>{total}</b>")
+        await send_message(
+            app["http"], chat_id, f"Total verified users: <b>{total}</b>"
+        )
 
 
 async def poll_updates(app):
@@ -125,8 +196,29 @@ async def poll_updates(app):
             await asyncio.sleep(3)
 
 
+@web.middleware
+async def cors_middleware(request, handler):
+    headers = {
+        "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+    }
+    if request.method == "OPTIONS":
+        return web.Response(status=204, headers=headers)
+    try:
+        resp = await handler(request)
+    except web.HTTPException as ex:
+        ex.headers.update(headers)
+        raise
+    resp.headers.update(headers)
+    return resp
+
+
 async def handle_index(request):
-    return web.FileResponse(BASE_DIR / "index.html")
+    index_path = BASE_DIR / "index.html"
+    if index_path.exists():
+        return web.FileResponse(index_path)
+    return web.json_response({"ok": True, "service": "sarkar-verify-miniapp"})
 
 
 async def handle_health(request):
@@ -197,7 +289,7 @@ async def on_cleanup(app):
 
 
 def create_app():
-    app = web.Application()
+    app = web.Application(middlewares=[cors_middleware])
     app.router.add_get("/", handle_index)
     app.router.add_get("/health", handle_health)
     app.router.add_post("/api/verify", handle_verify)
